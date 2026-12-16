@@ -24,6 +24,8 @@ struct BenchResults {
     double p3_ms = 0.0;
     double total_ms = 0.0;
     long max_rss_kb = 0;
+    size_t local_attractors_count = 0;
+    size_t compatible_pairs_count = 0;
     size_t global_attractors_count = 0;
     bool success = false;
 };
@@ -42,8 +44,42 @@ void log_to_csv(const std::string &filename, const BenchResults &res, int sample
   bool file_exists = fs::exists(filename);
   std::ofstream out(filename, std::ios_base::app);
   if (!out.is_open()) return;
-  if (!file_exists) out << "sample_id,run_name,topology,n_networks,n_vars,p1_ms,p2_ms,p3_ms,max_rss_kb,fields\n";
-  out << sample_id << "," << res.run_name << "," << topology << "," << networks << "," << vars << "," << std::fixed << std::setprecision(4) << res.p1_ms << "," << std::fixed << std::setprecision(4) << res.p2_ms << "," << std::fixed << std::setprecision(4) << res.p3_ms << "," << res.max_rss_kb << "," << res.global_attractors_count << "\n";
+  if (!file_exists) out << "sample_id,run_name,topology,n_networks,n_vars,p1_ms,p2_ms,p3_ms,max_rss_kb,local_attractors,pairs,fields\n";
+  out << sample_id << "," << res.run_name << "," << topology << "," << networks << "," << vars << ","
+      << std::fixed << std::setprecision(4) << res.p1_ms << ","
+      << std::fixed << std::setprecision(4) << res.p2_ms << ","
+      << std::fixed << std::setprecision(4) << res.p3_ms << ","
+      << res.max_rss_kb << "," << res.local_attractors_count << ","
+      << res.compatible_pairs_count << "," << res.global_attractors_count << "\n";
+}
+
+void export_summary_json(int sample_id, std::shared_ptr<CBN> cbn, const BenchResults &res, const std::string &output_dir, const std::string& input_id, int v_topology) {
+  std::string filepath = output_dir + "/" + get_filename(sample_id, "summary.json");
+  json j_out;
+  j_out["topology_metadata"] = {
+      {"v_topology", v_topology},
+      {"topology_id", input_id},
+      {"n_networks", (int)cbn->l_local_networks.size()},
+      {"n_var_network", (int)cbn->get_n_local_variables()},
+      {"n_edges", (int)cbn->l_directed_edges.size()}
+  };
+  j_out["counts"] = {
+      {"local_attractors", res.local_attractors_count},
+      {"compatible_pairs", res.compatible_pairs_count},
+      {"attractor_fields", res.global_attractors_count},
+      {"active_global_scenes", cbn->d_global_scenes_count.size()}
+  };
+  j_out["global_scenes_counts"] = cbn->d_global_scenes_count;
+  j_out["performance"] = {
+      {"step_1_ms", res.p1_ms},
+      {"step_2_ms", res.p2_ms},
+      {"step_3_ms", res.p3_ms},
+      {"total_ms", res.total_ms},
+      {"max_rss_kb", (double)res.max_rss_kb},
+      {"success", res.success}
+  };
+  std::ofstream out(filepath);
+  if (out.is_open()) out << j_out.dump(4) << std::endl;
 }
 
 void export_network_structure_json(int sample_id, std::shared_ptr<CBN> cbn, const std::string &output_dir) {
@@ -126,7 +162,8 @@ void export_full_trace_json(int sample_id, std::shared_ptr<CBN> cbn, const Bench
 
   // Step 3: Global Fields
   json j_step3;
-  j_step3["global_scenario"] = "N/A";
+  j_step3["global_scenes_counts"] = cbn->d_global_scenes_count;
+  j_step3["active_global_scenes"] = cbn->d_global_scenes_count.size();
 
   json j_fields = json::array();
   for (auto const& [id, field] : cbn->d_attractor_fields) {
@@ -168,6 +205,12 @@ void export_full_trace_json(int sample_id, std::shared_ptr<CBN> cbn, const Bench
   j_step3["attractor_fields"] = j_fields;
   j_pipeline["step_3_global_fields"] = j_step3;
 
+  j_out["counts"] = {
+      {"local_attractors", res.local_attractors_count},
+      {"compatible_pairs", res.compatible_pairs_count},
+      {"attractor_fields", res.global_attractors_count},
+      {"active_global_scenes", cbn->d_global_scenes_count.size()}
+  };
   j_out["pipeline_execution"] = j_pipeline;
 
   // 3. Performance Metrics
@@ -186,7 +229,9 @@ void export_full_trace_json(int sample_id, std::shared_ptr<CBN> cbn, const Bench
 
 int main(int argc, char **argv) {
   int n_samples = 100, n_networks = 12, n_vars = 10, topology = 3;
+  unsigned int seed = 0;
   bool debug_dump = false;
+  bool summary_only = false;
   std::string custom_output_file = "", custom_output_dir = "", input_json = "";
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -194,10 +239,12 @@ int main(int argc, char **argv) {
     else if ((arg == "--networks" || arg == "--nodes") && i + 1 < argc) n_networks = std::stoi(argv[++i]);
     else if (arg == "--vars" && i + 1 < argc) n_vars = std::stoi(argv[++i]);
     else if (arg == "--topology" && i + 1 < argc) topology = std::stoi(argv[++i]);
+    else if (arg == "--seed" && i + 1 < argc) seed = static_cast<unsigned int>(std::stoul(argv[++i]));
     else if (arg == "--output" && i + 1 < argc) custom_output_file = argv[++i];
     else if (arg == "--dir" && i + 1 < argc) custom_output_dir = argv[++i];
     else if (arg == "--input" && i + 1 < argc) { input_json = argv[++i]; n_samples = 1; }
     else if (arg == "--debug-dump") debug_dump = true;
+    else if (arg == "--summary-only") summary_only = true;
   }
   std::string output_dir = custom_output_dir.empty() ? "../experiments/results" : custom_output_dir;
   fs::create_directories(output_dir);
@@ -212,15 +259,21 @@ int main(int argc, char **argv) {
     int sample_id = s + 1;
     try {
       std::shared_ptr<CBN> cbn;
+      unsigned int sample_seed = (seed == 0) ? 0 : (seed + static_cast<unsigned int>(s));
       if (!input_json.empty()) {
         cbn = CBN::load_network_from_json(input_json);
       } else {
-        cbn = CBN::cbn_generator(topology, n_networks, n_vars, 1, 1);
+        cbn = CBN::cbn_generator(topology, n_networks, n_vars, 1, 1, 2, 3, -1,
+                                 std::make_shared<OrCoupling>(), sample_seed);
       }
       if (!cbn)
         throw std::runtime_error("CBN load failed");
 
-      if (input_json.empty())
+      int actual_networks = static_cast<int>(cbn->l_local_networks.size());
+      int actual_vars = cbn->get_n_local_variables();
+      int actual_topology = cbn->o_global_topology ? cbn->o_global_topology->v_topology : topology;
+
+      if (input_json.empty() && !summary_only)
         export_network_structure_json(sample_id, cbn, output_dir);
 
       BenchResults results;
@@ -241,9 +294,13 @@ int main(int argc, char **argv) {
       auto end3 = std::chrono::high_resolution_clock::now();
       results.p3_ms = std::chrono::duration<double, std::milli>(end3 - start3).count();
 
+      cbn->count_fields_by_global_scenes();
+
       auto end_total = std::chrono::high_resolution_clock::now();
       results.total_ms = std::chrono::duration<double, std::milli>(end_total - start_total).count();
       results.max_rss_kb = get_max_rss();
+      results.local_attractors_count = cbn->get_n_local_attractors();
+      results.compatible_pairs_count = cbn->get_n_pair_attractors();
       results.global_attractors_count = cbn->get_n_attractor_fields();
       results.success = true;
 
@@ -255,8 +312,12 @@ int main(int argc, char **argv) {
          std::cout << "\n--- DEBUG DUMP: ATTRACTOR FIELDS ---" << std::endl;
          cbn->show_stable_attractor_fields();
       }
-      log_to_csv(output_file, results, sample_id, topology, n_networks, n_vars);
-      export_full_trace_json(sample_id, cbn, results, output_dir, input_id, topology);
+      log_to_csv(output_file, results, sample_id, actual_topology, actual_networks, actual_vars);
+      if (summary_only) {
+        export_summary_json(sample_id, cbn, results, output_dir, input_id, actual_topology);
+      } else {
+        export_full_trace_json(sample_id, cbn, results, output_dir, input_id, actual_topology);
+      }
 
     } catch (const std::exception &e) {
       std::cerr << "Error: " << e.what() << std::endl;

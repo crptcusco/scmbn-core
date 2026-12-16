@@ -62,6 +62,7 @@ public:
   void mount_stable_attractor_fields_parallel_chunks();
 
   void generate_attractor_dictionary();
+  void count_fields_by_global_scenes();
   void process_kind_signal(std::shared_ptr<LocalNetwork> o_local_network);
 
   static bool evaluate_pair(
@@ -122,7 +123,8 @@ public:
                 int n_max_of_clauses = 2, int n_max_of_literals = 3,
                 int n_edges = -1,
                 std::shared_ptr<CouplingStrategy> coupling_strategy =
-                    std::make_shared<OrCoupling>());
+                    std::make_shared<OrCoupling>(),
+                unsigned int seed = 0);
 
   void _assign_global_indices_to_attractors();
   std::vector<std::string>

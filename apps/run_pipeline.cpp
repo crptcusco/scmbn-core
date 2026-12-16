@@ -47,6 +47,7 @@ int main(int argc, char** argv) {
     cbn->mount_attractor_fields();
     auto s3_end = high_resolution_clock::now();
     double s3_time = duration<double>(s3_end - s3_start).count();
+    cbn->count_fields_by_global_scenes();
 
     auto end_total = high_resolution_clock::now();
     double total_time = duration<double>(end_total - start_total).count();
@@ -61,8 +62,10 @@ int main(int argc, char** argv) {
         {"total_time", total_time},
         {"local_attractors_count", (int)cbn->get_n_local_attractors()},
         {"compatible_pairs_count", (int)cbn->get_n_pair_attractors()},
-        {"attractor_fields_count", (int)cbn->get_n_attractor_fields()}
+        {"attractor_fields_count", (int)cbn->get_n_attractor_fields()},
+        {"active_global_scenes_count", (int)cbn->d_global_scenes_count.size()}
     };
+    res["global_scenes_counts"] = cbn->d_global_scenes_count;
 
     std::cout << res.dump(4) << std::endl;
 

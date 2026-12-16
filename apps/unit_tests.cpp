@@ -187,6 +187,27 @@ void test_scientific_benchmarking_exit_code() {
     std::cout << "test_scientific_benchmarking_exit_code passed" << std::endl;
 }
 
+void test_hash_join_fields_and_global_scenes() {
+    auto cbn_seq = CBN::cbn_generator(3, 3, 3, 1, 1, 2, 2, -1, std::make_shared<OrCoupling>(), 12345u);
+    auto cbn_par = cbn_seq->clone();
+
+    cbn_seq->find_local_attractors_sequential();
+    cbn_seq->find_compatible_pairs_sequential();
+    cbn_seq->mount_stable_attractor_fields();
+    cbn_seq->count_fields_by_global_scenes();
+
+    cbn_par->find_local_attractors();
+    cbn_par->find_compatible_pairs();
+    cbn_par->mount_stable_attractor_fields_parallel();
+    cbn_par->count_fields_by_global_scenes();
+
+    assert(cbn_seq->get_n_local_variables() == 3);
+    assert(cbn_seq->get_n_attractor_fields() == cbn_par->get_n_attractor_fields());
+    assert(cbn_seq->d_attractor_fields == cbn_par->d_attractor_fields);
+    assert(cbn_seq->d_global_scenes_count == cbn_par->d_global_scenes_count);
+    std::cout << "test_hash_join_fields_and_global_scenes passed" << std::endl;
+}
+
 int main() {
     test_or_coupling();
     test_and_coupling();
@@ -195,6 +216,7 @@ int main() {
     test_json_threshold_with_true_table();
     test_json_invalid_function_without_true_table();
     test_scientific_benchmarking_exit_code();
+    test_hash_join_fields_and_global_scenes();
     std::cout << "All C++ unit tests passed!" << std::endl;
     return 0;
 }

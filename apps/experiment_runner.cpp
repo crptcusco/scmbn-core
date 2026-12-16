@@ -18,6 +18,7 @@ struct ExperimentParams {
     int n_output_variables = 2;
     int n_max_of_clauses = 3;
     int n_max_of_literals = 2;
+    unsigned int seed = 0;
     std::string output_file = "results.csv";
     bool save_fields = false;
 };
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
         else if (arg == "--vars" && i + 1 < argc) params.n_var_network = std::stoi(argv[++i]);
         else if (arg == "--inputs" && i + 1 < argc) params.n_input_variables = std::stoi(argv[++i]);
         else if (arg == "--outputs" && i + 1 < argc) params.n_output_variables = std::stoi(argv[++i]);
+        else if (arg == "--seed" && i + 1 < argc) params.seed = static_cast<unsigned int>(std::stoul(argv[++i]));
         else if (arg == "--output_file" && i + 1 < argc) params.output_file = argv[++i];
         else if (arg == "--save_fields") params.save_fields = true;
         else if (arg == "--help") {
@@ -64,6 +66,7 @@ int main(int argc, char** argv) {
     for (int s = 0; s < params.n_samples; ++s) {
         auto start_total = high_resolution_clock::now();
 
+        unsigned int sample_seed = (params.seed == 0) ? 0 : (params.seed + static_cast<unsigned int>(s));
         auto cbn = CBN::cbn_generator(
             params.v_topology,
             params.n_networks,
@@ -71,7 +74,10 @@ int main(int argc, char** argv) {
             params.n_input_variables,
             params.n_output_variables,
             params.n_max_of_clauses,
-            params.n_max_of_literals
+            params.n_max_of_literals,
+            -1,
+            std::make_shared<OrCoupling>(),
+            sample_seed
         );
 
         auto s1_start = high_resolution_clock::now();

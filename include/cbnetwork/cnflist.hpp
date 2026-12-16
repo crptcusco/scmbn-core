@@ -13,9 +13,9 @@ public:
     static std::vector<std::vector<int>> generate_cnf(const std::vector<int>& l_inter_vars,
                                                     int* input_coup_sig_index,
                                                     int max_clauses = 2,
-                                                    int max_literals = 3) {
-        std::random_device rd;
-        std::mt19937 gen(rd());
+                                                    int max_literals = 3,
+                                                    unsigned int seed = 0) {
+        std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
 
         int max_attempts = 100;
         for (int attempt = 0; attempt < max_attempts; ++attempt) {

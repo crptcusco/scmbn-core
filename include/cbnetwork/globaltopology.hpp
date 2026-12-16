@@ -20,7 +20,7 @@ public:
 
     virtual ~GlobalTopology() = default;
 
-    static std::shared_ptr<GlobalTopology> generate_sample_topology(int v_topology, int n_nodes, int n_edges = -1);
+    static std::shared_ptr<GlobalTopology> generate_sample_topology(int v_topology, int n_nodes, int n_edges = -1, unsigned int seed = 0);
 };
 
 class PathDigraph : public GlobalTopology {
@@ -40,27 +40,27 @@ public:
 
 class AleatoryFixedDigraph : public GlobalTopology {
 public:
-    AleatoryFixedDigraph(int n_nodes, int n_edges);
+    AleatoryFixedDigraph(int n_nodes, int n_edges, unsigned int seed = 0);
 };
 
 class DorogovtsevMendesDigraph : public GlobalTopology {
 public:
-    DorogovtsevMendesDigraph(int n_nodes);
+    DorogovtsevMendesDigraph(int n_nodes, unsigned int seed = 0);
 };
 
 class SmallWorldGraph : public GlobalTopology {
 public:
-    SmallWorldGraph(int n_nodes, int k_neighbors = 3, double p_rewire = 0.5);
+    SmallWorldGraph(int n_nodes, int k_neighbors = 3, double p_rewire = 0.5, unsigned int seed = 0);
 };
 
 class ScaleFreeGraph : public GlobalTopology {
 public:
-    ScaleFreeGraph(int n_nodes, int m_edges = 2);
+    ScaleFreeGraph(int n_nodes, int m_edges = 2, unsigned int seed = 0);
 };
 
 class RandomGraph : public GlobalTopology {
 public:
-    RandomGraph(int n_nodes, double p_edge = 0.5);
+    RandomGraph(int n_nodes, double p_edge = 0.5, unsigned int seed = 0);
 };
 
 } // namespace cbnetwork

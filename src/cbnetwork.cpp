@@ -7,12 +7,15 @@
 #include "nlohmann/json.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <omp.h>
 #include <random>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace cbnetwork {
 
@@ -212,18 +215,54 @@ void CBN::find_local_attractors() {
 }
 
 void CBN::find_compatible_pairs_sequential() {
+  // Pre-index target attractors by (net_index, signal_var, signal_val) in O(N * scenes)
+  struct SignalKey {
+    int net_idx;
+    int var_idx;
+    int val;
+    bool operator==(const SignalKey &o) const {
+      return net_idx == o.net_idx && var_idx == o.var_idx && val == o.val;
+    }
+  };
+  struct SignalKeyHash {
+    size_t operator()(const SignalKey &k) const {
+      size_t h = std::hash<int>{}(k.net_idx);
+      h ^= std::hash<int>{}(k.var_idx) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<int>{}(k.val) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  std::unordered_map<SignalKey, std::vector<int>, SignalKeyHash> dst_index;
+  for (const auto &net : l_local_networks) {
+    if (!net) continue;
+    for (const auto &scene : net->local_scenes) {
+      if (scene->l_values.empty()) continue;
+      const std::string &val_str = scene->l_values.at(0);
+      for (size_t pos = 0; pos < scene->l_index_signals.size() && pos < val_str.length(); ++pos) {
+        int val = val_str[pos] - '0';
+        auto &vec = dst_index[{net->index, scene->l_index_signals[pos], val}];
+        for (const auto &attr : scene->l_attractors) {
+          if (attr) vec.push_back(attr->g_index);
+        }
+      }
+    }
+  }
+
   for (auto &edge : l_directed_edges) {
+    if (!edge) continue;
     for (int val : {0, 1}) {
       edge->d_comp_pairs_attractors_by_value[val].clear();
-      auto dst_attractors =
-          get_attractors_by_input_signal_value(edge->index_variable, val);
-      auto &src_attractors = edge->d_out_value_to_attractor[val];
+      auto it_dst = dst_index.find({edge->input_local_network, edge->index_variable, val});
+      if (it_dst == dst_index.end()) continue;
+      const auto &dst_ids = it_dst->second;
+      const auto &src_attractors = edge->d_out_value_to_attractor[val];
       edge->d_comp_pairs_attractors_by_value[val].reserve(
-          src_attractors.size() * dst_attractors.size());
-      for (auto &src_attr : src_attractors) {
-        for (auto &dst_attr : dst_attractors) {
+          src_attractors.size() * dst_ids.size());
+      for (const auto &src_attr : src_attractors) {
+        if (!src_attr) continue;
+        for (int dst_id : dst_ids) {
           edge->d_comp_pairs_attractors_by_value[val].push_back(
-              {src_attr->g_index, dst_attr->g_index});
+              {src_attr->g_index, dst_id});
         }
       }
     }
@@ -238,7 +277,13 @@ void CBN::find_compatible_pairs() {
 #endif
 }
 
-void CBN::mount_attractor_fields() { mount_stable_attractor_fields(); }
+void CBN::mount_attractor_fields() {
+#ifdef _OPENMP
+  mount_stable_attractor_fields_parallel();
+#else
+  mount_stable_attractor_fields();
+#endif
+}
 
 void CBN::find_local_attractors_sequential() {
   for (auto &net : l_local_networks) {
@@ -322,6 +367,26 @@ void CBN::generate_attractor_dictionary() {
         d_local_attractors_ptr[attractor->g_index] = attractor;
       }
     }
+  }
+}
+
+void CBN::count_fields_by_global_scenes() {
+  d_global_scenes_count.clear();
+  for (const auto &[field_id, field] : d_attractor_fields) {
+    std::map<int, char> signal_vals;
+    for (int g_idx : field) {
+      auto attr = get_local_attractor_by_index(g_idx);
+      if (!attr) continue;
+      for (size_t pos = 0; pos < attr->relation_index.size() && pos < attr->local_scene.size(); ++pos) {
+        signal_vals[attr->relation_index[pos]] = attr->local_scene[pos];
+      }
+    }
+    std::string key;
+    key.reserve(signal_vals.size());
+    for (const auto &[sig_idx, bit] : signal_vals) {
+      key.push_back(bit);
+    }
+    d_global_scenes_count[key]++;
   }
 }
 
@@ -416,28 +481,58 @@ std::shared_ptr<LocalNetwork> CBN::get_network_by_index(int index) {
 }
 
 void CBN::find_compatible_pairs_parallel() {
-#pragma omp parallel for
+  struct SignalKey {
+    int net_idx;
+    int var_idx;
+    int val;
+    bool operator==(const SignalKey &o) const {
+      return net_idx == o.net_idx && var_idx == o.var_idx && val == o.val;
+    }
+  };
+  struct SignalKeyHash {
+    size_t operator()(const SignalKey &k) const {
+      size_t h = std::hash<int>{}(k.net_idx);
+      h ^= std::hash<int>{}(k.var_idx) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<int>{}(k.val) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  std::unordered_map<SignalKey, std::vector<int>, SignalKeyHash> dst_index;
+  for (const auto &net : l_local_networks) {
+    if (!net) continue;
+    for (const auto &scene : net->local_scenes) {
+      if (scene->l_values.empty()) continue;
+      const std::string &val_str = scene->l_values.at(0);
+      for (size_t pos = 0; pos < scene->l_index_signals.size() && pos < val_str.length(); ++pos) {
+        int val = val_str[pos] - '0';
+        auto &vec = dst_index[{net->index, scene->l_index_signals[pos], val}];
+        for (const auto &attr : scene->l_attractors) {
+          if (attr) vec.push_back(attr->g_index);
+        }
+      }
+    }
+  }
+
+#pragma omp parallel for schedule(dynamic)
   for (int i = 0; i < (int)l_directed_edges.size(); ++i) {
     auto &edge = l_directed_edges.at(i);
     if (!edge)
       continue;
     for (int val : {0, 1}) {
       edge->d_comp_pairs_attractors_by_value[val].clear();
-      auto dst_attractors =
-          get_attractors_by_input_signal_value(edge->index_variable, val);
-
-      auto &src_attractors = edge->d_out_value_to_attractor[val];
+      auto it_dst = dst_index.find({edge->input_local_network, edge->index_variable, val});
+      if (it_dst == dst_index.end()) continue;
+      const auto &dst_ids = it_dst->second;
+      const auto &src_attractors = edge->d_out_value_to_attractor[val];
       edge->d_comp_pairs_attractors_by_value[val].reserve(
-          src_attractors.size() * dst_attractors.size());
+          src_attractors.size() * dst_ids.size());
 
-      for (auto &src_attr : src_attractors) {
+      for (const auto &src_attr : src_attractors) {
         if (!src_attr)
           continue;
-        for (auto &dst_attr : dst_attractors) {
-          if (!dst_attr)
-            continue;
+        for (int dst_id : dst_ids) {
           edge->d_comp_pairs_attractors_by_value[val].push_back(
-              {src_attr->g_index, dst_attr->g_index});
+              {src_attr->g_index, dst_id});
         }
       }
     }
@@ -448,12 +543,285 @@ void CBN::find_compatible_pairs_parallel_with_weights() {
   find_compatible_pairs_parallel();
 }
 
+namespace {
+// Flat-stride hash-join implementation for assembling stable attractor fields.
+// Each partial field is stored contiguously as `n_nets` ints (`-1` if unassigned).
+void mount_fields_hash_join(
+    std::vector<std::shared_ptr<DirectedEdge>> &edges,
+    const std::vector<std::shared_ptr<LocalNetwork>> &networks,
+    const std::map<int, std::tuple<int, int, int>> &d_local_attractors,
+    std::map<size_t, std::vector<int>> &out_fields,
+    bool use_openmp) {
+
+  out_fields.clear();
+  if (edges.empty() || networks.empty()) return;
+
+  const size_t n_nets = networks.size();
+  std::unordered_map<int, int> net_to_dense;
+  net_to_dense.reserve(n_nets * 2);
+  for (size_t i = 0; i < n_nets; ++i) {
+    if (networks[i]) net_to_dense[networks[i]->index] = static_cast<int>(i);
+  }
+
+  auto get_dense_net = [&](int g_attr) -> int {
+    auto it = d_local_attractors.find(g_attr);
+    if (it == d_local_attractors.end()) return -1;
+    auto it_d = net_to_dense.find(std::get<0>(it->second));
+    return (it_d == net_to_dense.end()) ? -1 : it_d->second;
+  };
+
+  auto collect_unique_pairs = [](const std::shared_ptr<DirectedEdge> &edge) {
+    std::vector<std::pair<int, int>> pairs;
+    for (int val : {0, 1}) {
+      auto it = edge->d_comp_pairs_attractors_by_value.find(val);
+      if (it != edge->d_comp_pairs_attractors_by_value.end()) {
+        pairs.insert(pairs.end(), it->second.begin(), it->second.end());
+      }
+    }
+    std::sort(pairs.begin(), pairs.end());
+    pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+    return pairs;
+  };
+
+  std::vector<bool> covered(n_nets, false);
+  std::vector<int> flat_fields;
+  size_t num_fields = 0;
+
+  // Initialize from edge 0
+  {
+    auto it_u = net_to_dense.find(edges[0]->output_local_network);
+    auto it_v = net_to_dense.find(edges[0]->input_local_network);
+    if (it_u == net_to_dense.end() || it_v == net_to_dense.end()) return;
+    int du = it_u->second;
+    int dv = it_v->second;
+    auto pairs = collect_unique_pairs(edges[0]);
+    if (pairs.empty()) return;
+
+    flat_fields.reserve(pairs.size() * n_nets);
+    std::vector<int> row(n_nets, -1);
+    for (const auto &p : pairs) {
+      int p_du = get_dense_net(p.first);
+      int p_dv = get_dense_net(p.second);
+      if (p_du < 0 || p_dv < 0) continue;
+      if (p_du == p_dv && p.first != p.second) continue;
+      std::fill(row.begin(), row.end(), -1);
+      row[p_du] = p.first;
+      row[p_dv] = p.second;
+      flat_fields.insert(flat_fields.end(), row.begin(), row.end());
+      ++num_fields;
+    }
+    covered[du] = true;
+    covered[dv] = true;
+    if (num_fields == 0) return;
+  }
+
+  // Iteratively join remaining edges
+  for (size_t e_idx = 1; e_idx < edges.size(); ++e_idx) {
+    auto it_u = net_to_dense.find(edges[e_idx]->output_local_network);
+    auto it_v = net_to_dense.find(edges[e_idx]->input_local_network);
+    if (it_u == net_to_dense.end() || it_v == net_to_dense.end()) {
+      num_fields = 0;
+      break;
+    }
+    int du = it_u->second;
+    int dv = it_v->second;
+    auto pairs = collect_unique_pairs(edges[e_idx]);
+    if (pairs.empty()) {
+      num_fields = 0;
+      break;
+    }
+
+    // Normalize pair endpoints against dense network indices
+    // (p.first is from output_local_network=du, p.second is from input_local_network=dv)
+    std::vector<int> next_flat;
+    size_t next_num_fields = 0;
+
+    if (du == dv) {
+      // Self-loop edge: only identical attractor pairs survive
+      std::unordered_set<int> valid_self;
+      for (const auto &p : pairs) {
+        if (p.first == p.second) valid_self.insert(p.first);
+      }
+      if (valid_self.empty()) {
+        num_fields = 0;
+        break;
+      }
+      if (covered[du]) {
+        for (size_t f = 0; f < num_fields; ++f) {
+          const int *src = &flat_fields[f * n_nets];
+          if (valid_self.count(src[du])) {
+            next_flat.insert(next_flat.end(), src, src + n_nets);
+            ++next_num_fields;
+          }
+        }
+      } else {
+        next_flat.reserve(num_fields * valid_self.size() * n_nets);
+        for (size_t f = 0; f < num_fields; ++f) {
+          const int *src = &flat_fields[f * n_nets];
+          for (int a : valid_self) {
+            size_t base = next_flat.size();
+            next_flat.insert(next_flat.end(), src, src + n_nets);
+            next_flat[base + du] = a;
+            ++next_num_fields;
+          }
+        }
+      }
+    } else if (covered[du] && covered[dv]) {
+      // Case 1: Both endpoints already bound -> O(|F|) hash-set filter
+      std::unordered_set<uint64_t> valid_pairs;
+      valid_pairs.reserve(pairs.size() * 2);
+      for (const auto &p : pairs) {
+        uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(p.first)) << 32) |
+                       static_cast<uint32_t>(p.second);
+        valid_pairs.insert(key);
+      }
+      int n_threads = 1;
+#ifdef _OPENMP
+      if (use_openmp && num_fields >= 256) n_threads = omp_get_max_threads();
+#endif
+      if (n_threads <= 1) {
+        for (size_t f = 0; f < num_fields; ++f) {
+          const int *src = &flat_fields[f * n_nets];
+          uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(src[du])) << 32) |
+                         static_cast<uint32_t>(src[dv]);
+          if (valid_pairs.count(key)) {
+            next_flat.insert(next_flat.end(), src, src + n_nets);
+            ++next_num_fields;
+          }
+        }
+      } else {
+        std::vector<std::vector<int>> local_bufs(n_threads);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(n_threads)
+        {
+          int tid = omp_get_thread_num();
+          auto &buf = local_bufs[tid];
+#pragma omp for schedule(static)
+          for (long long f = 0; f < static_cast<long long>(num_fields); ++f) {
+            const int *src = &flat_fields[static_cast<size_t>(f) * n_nets];
+            uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(src[du])) << 32) |
+                           static_cast<uint32_t>(src[dv]);
+            if (valid_pairs.count(key)) {
+              buf.insert(buf.end(), src, src + n_nets);
+            }
+          }
+        }
+#endif
+        size_t total_ints = 0;
+        for (const auto &b : local_bufs) total_ints += b.size();
+        next_flat.reserve(total_ints);
+        for (auto &b : local_bufs) {
+          next_flat.insert(next_flat.end(), b.begin(), b.end());
+        }
+        next_num_fields = next_flat.size() / n_nets;
+      }
+    } else if (covered[du] || covered[dv]) {
+      // Case 2: Exactly one endpoint bound -> O(1) hash-indexed extension
+      const bool u_bound = covered[du];
+      const int bound_d = u_bound ? du : dv;
+      const int free_d = u_bound ? dv : du;
+      std::unordered_map<int, std::vector<int>> adj;
+      adj.reserve(pairs.size() * 2);
+      for (const auto &p : pairs) {
+        int key = u_bound ? p.first : p.second;
+        int val = u_bound ? p.second : p.first;
+        adj[key].push_back(val);
+      }
+      int n_threads = 1;
+#ifdef _OPENMP
+      if (use_openmp && num_fields >= 128) n_threads = omp_get_max_threads();
+#endif
+      if (n_threads <= 1) {
+        for (size_t f = 0; f < num_fields; ++f) {
+          const int *src = &flat_fields[f * n_nets];
+          auto it = adj.find(src[bound_d]);
+          if (it == adj.end()) continue;
+          for (int ext : it->second) {
+            size_t base = next_flat.size();
+            next_flat.insert(next_flat.end(), src, src + n_nets);
+            next_flat[base + free_d] = ext;
+            ++next_num_fields;
+          }
+        }
+      } else {
+        std::vector<std::vector<int>> local_bufs(n_threads);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(n_threads)
+        {
+          int tid = omp_get_thread_num();
+          auto &buf = local_bufs[tid];
+#pragma omp for schedule(dynamic, 64)
+          for (long long f = 0; f < static_cast<long long>(num_fields); ++f) {
+            const int *src = &flat_fields[static_cast<size_t>(f) * n_nets];
+            auto it = adj.find(src[bound_d]);
+            if (it == adj.end()) continue;
+            for (int ext : it->second) {
+              size_t base = buf.size();
+              buf.insert(buf.end(), src, src + n_nets);
+              buf[base + free_d] = ext;
+            }
+          }
+        }
+#endif
+        size_t total_ints = 0;
+        for (const auto &b : local_bufs) total_ints += b.size();
+        next_flat.reserve(total_ints);
+        for (auto &b : local_bufs) {
+          next_flat.insert(next_flat.end(), b.begin(), b.end());
+        }
+        next_num_fields = next_flat.size() / n_nets;
+      }
+    } else {
+      // Case 3: Neither endpoint bound -> disconnected component extension
+      next_flat.reserve(num_fields * pairs.size() * n_nets);
+      for (size_t f = 0; f < num_fields; ++f) {
+        const int *src = &flat_fields[f * n_nets];
+        for (const auto &p : pairs) {
+          size_t base = next_flat.size();
+          next_flat.insert(next_flat.end(), src, src + n_nets);
+          next_flat[base + du] = p.first;
+          next_flat[base + dv] = p.second;
+          ++next_num_fields;
+        }
+      }
+    }
+
+    covered[du] = true;
+    covered[dv] = true;
+    flat_fields = std::move(next_flat);
+    num_fields = next_num_fields;
+    if (num_fields == 0) break;
+  }
+
+  for (size_t f = 0; f < num_fields; ++f) {
+    const int *src = &flat_fields[f * n_nets];
+    std::vector<int> field;
+    field.reserve(n_nets);
+    for (size_t j = 0; j < n_nets; ++j) {
+      if (src[j] != -1) field.push_back(src[j]);
+    }
+    std::sort(field.begin(), field.end());
+    out_fields[f + 1] = std::move(field);
+  }
+}
+} // namespace
+
 void CBN::mount_stable_attractor_fields_parallel() {
-  mount_stable_attractor_fields();
+  if (l_directed_edges.empty()) {
+    d_attractor_fields.clear();
+    return;
+  }
+  order_edges_by_compatibility();
+  mount_fields_hash_join(l_directed_edges, l_local_networks, d_local_attractors,
+                         d_attractor_fields, true);
 }
 
 void CBN::mount_stable_attractor_fields_parallel_chunks() {
-  mount_stable_attractor_fields();
+  mount_stable_attractor_fields_parallel();
+}
+
+void CBN::mount_stable_attractor_fields_parallel_chunks(int /*num_cpus*/) {
+  mount_stable_attractor_fields_parallel();
 }
 
 void CBN::mount_stable_attractor_fields() {
@@ -461,91 +829,9 @@ void CBN::mount_stable_attractor_fields() {
     d_attractor_fields.clear();
     return;
   }
-
-  // Step 1: Order edges by compatibility
   order_edges_by_compatibility();
-
-  // Mapping from attractor to network index for fast compatibility checks
-  int max_attr_idx = 0;
-  for (auto const &[idx, _] : d_local_attractors) {
-    max_attr_idx = std::max(max_attr_idx, idx);
-  }
-  std::vector<int> attr_to_network(max_attr_idx + 1, -1);
-  for (auto const &[idx, info] : d_local_attractors) {
-    attr_to_network[idx] = std::get<0>(info);
-  }
-
-  std::vector<std::vector<int>> current_fields;
-
-  // Step 2: Initialize base with unique pairs from the first edge
-  auto first_edge = l_directed_edges[0];
-  std::set<std::vector<int>> unique_initial;
-  for (int val : {0, 1}) {
-    for (auto &p : first_edge->d_comp_pairs_attractors_by_value[val]) {
-      std::vector<int> f = {p.first, p.second};
-      std::sort(f.begin(), f.end());
-      unique_initial.insert(f);
-    }
-  }
-  for (auto &f : unique_initial)
-    current_fields.push_back(f);
-
-  // Step 3: Iteratively refine with remaining edges using Cartesian product
-  for (size_t i = 1; i < l_directed_edges.size(); ++i) {
-    std::set<std::vector<int>> unique_candidates;
-    for (int val : {0, 1}) {
-      for (auto &p :
-           l_directed_edges[i]->d_comp_pairs_attractors_by_value[val]) {
-        std::vector<int> f = {p.first, p.second};
-        std::sort(f.begin(), f.end());
-        unique_candidates.insert(f);
-      }
-    }
-    if (unique_candidates.empty() || current_fields.empty()) {
-      current_fields.clear();
-      break;
-    }
-
-    std::set<std::vector<int>> unique_next_fields;
-    for (const auto &field : current_fields) {
-      // Optimization: Pre-build net_to_attr map for the current field
-      std::map<int, int> field_net_to_attr;
-      for (int attr : field)
-        field_net_to_attr[attr_to_network[attr]] = attr;
-
-      for (const auto &cand : unique_candidates) {
-        // Compatibility check: Attractor consistency across local networks
-        bool compatible = true;
-        for (int attr : cand) {
-          int net = attr_to_network[attr];
-          if (field_net_to_attr.count(net) && field_net_to_attr[net] != attr) {
-            compatible = false;
-            break;
-          }
-        }
-
-        if (compatible) {
-          std::vector<int> new_f = field;
-          new_f.insert(new_f.end(), cand.begin(), cand.end());
-          std::sort(new_f.begin(), new_f.end());
-          new_f.erase(std::unique(new_f.begin(), new_f.end()), new_f.end());
-          unique_next_fields.insert(new_f);
-        }
-      }
-    }
-    current_fields.clear();
-    for (auto &f : unique_next_fields)
-      current_fields.push_back(f);
-    if (current_fields.empty()) {
-      break;
-    }
-  }
-
-  // Final step: Populate the attractor fields dictionary
-  d_attractor_fields.clear();
-  for (size_t i = 0; i < current_fields.size(); ++i) {
-    d_attractor_fields[i + 1] = current_fields[i];
-  }
+  mount_fields_hash_join(l_directed_edges, l_local_networks, d_local_attractors,
+                         d_attractor_fields, false);
 }
 
 std::vector<std::vector<int8_t>> CBN::filter_compatible_pairs_kernel(
@@ -584,13 +870,15 @@ std::shared_ptr<CBN>
 CBN::cbn_generator(int v_topology, int n_networks, int n_var_network,
                    int n_input_variables, int n_output_variables,
                    int n_max_of_clauses, int n_max_of_literals, int n_edges,
-                   std::shared_ptr<CouplingStrategy> coupling_strategy) {
+                   std::shared_ptr<CouplingStrategy> coupling_strategy,
+                   unsigned int seed) {
 
-  auto o_topo =
-      GlobalTopology::generate_sample_topology(v_topology, n_networks, n_edges);
-  LocalNetworkTemplate o_template(n_var_network, n_input_variables,
-                                  n_output_variables, n_max_of_clauses,
-                                  n_max_of_literals, v_topology);
+  auto o_topo = GlobalTopology::generate_sample_topology(
+      v_topology, n_networks, n_edges, seed);
+  LocalNetworkTemplate o_template(
+      n_var_network, n_input_variables, n_output_variables,
+      n_max_of_clauses, n_max_of_literals, v_topology,
+      seed == 0 ? 0 : seed + 17u);
 
   std::vector<std::shared_ptr<LocalNetwork>> networks;
   int var_cont = 1;
@@ -625,11 +913,6 @@ CBN::cbn_generator(int v_topology, int n_networks, int n_var_network,
     auto coupling_variable =
         std::make_shared<InternalVariable>(i_last_variable, coupling_cnf);
 
-    if (std::find(out_net->internal_variables.begin(),
-                  out_net->internal_variables.end(),
-                  i_last_variable) == out_net->internal_variables.end()) {
-      out_net->internal_variables.push_back(i_last_variable);
-    }
     out_net->descriptive_function_variables.push_back(coupling_variable);
 
     i_last_variable++;
@@ -654,24 +937,32 @@ CBN::cbn_generator(int v_topology, int n_networks, int n_var_network,
       std::vector<std::vector<int>> cnf;
       for (auto &pc : pre_cnf) {
         std::vector<int> clause;
+        bool skip_clause = false;
         for (int v : pc) {
           int abs_v = std::abs(v);
           int lval;
           if (abs_v >= n_var_network + 1 && abs_v <= n_var_network * 2) {
             lval = (abs_v - n_var_network) + (net->index - 1) * n_var_network;
           } else if (abs_v > n_var_network * 2) {
-            int signal_idx = abs_v - (n_var_network * 2) - 1;
-            if (signal_idx < (int)net->input_signals.size()) {
-              lval = net->input_signals[signal_idx]->index_variable;
-            } else {
-              lval = net->internal_variables[0];
+            if (net->input_signals.empty()) {
+              // Source node with 0 incoming signals: drop external-signal literal
+              continue;
             }
+            int signal_idx = abs_v - (n_var_network * 2) - 1;
+            lval = net->input_signals[signal_idx % net->input_signals.size()]->index_variable;
           } else {
             lval = abs_v;
           }
           clause.push_back(v < 0 ? -lval : lval);
         }
-        cnf.push_back(clause);
+        if (!skip_clause && !clause.empty()) {
+          cnf.push_back(std::move(clause));
+        }
+      }
+      if (cnf.empty()) {
+        cnf = CNFList::generate_cnf(
+            net->internal_variables, nullptr, n_max_of_clauses, n_max_of_literals,
+            seed == 0 ? 0 : seed + static_cast<unsigned int>(ivar) * 131u);
       }
       net->descriptive_function_variables.push_back(
           std::make_shared<InternalVariable>(ivar, cnf));

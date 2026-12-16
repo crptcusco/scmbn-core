@@ -43,13 +43,12 @@ CompleteDigraph::CompleteDigraph(int n_nodes) : GlobalTopology(1, {}) {
     }
 }
 
-AleatoryFixedDigraph::AleatoryFixedDigraph(int n_nodes, int n_edges) : GlobalTopology(2, {}) {
+AleatoryFixedDigraph::AleatoryFixedDigraph(int n_nodes, int n_edges, unsigned int seed) : GlobalTopology(2, {}) {
     if (n_edges == -1) n_edges = n_nodes;
     int max_edges = 2 * n_nodes;
     if (n_edges > max_edges) n_edges = max_edges;
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
 
     // Spanning tree to ensure weak connectivity
     std::vector<int> nodes(n_nodes);
@@ -79,12 +78,11 @@ AleatoryFixedDigraph::AleatoryFixedDigraph(int n_nodes, int n_edges) : GlobalTop
     }
 }
 
-DorogovtsevMendesDigraph::DorogovtsevMendesDigraph(int n_nodes) : GlobalTopology(7, {}) {
+DorogovtsevMendesDigraph::DorogovtsevMendesDigraph(int n_nodes, unsigned int seed) : GlobalTopology(7, {}) {
     if (n_nodes < 3) return;
     l_edges = {{1, 2}, {2, 3}, {3, 1}};
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
 
     for (int new_node = 4; new_node <= n_nodes; ++new_node) {
         std::uniform_int_distribution<> dis(0, l_edges.size() - 1);
@@ -94,7 +92,7 @@ DorogovtsevMendesDigraph::DorogovtsevMendesDigraph(int n_nodes) : GlobalTopology
     }
 }
 
-SmallWorldGraph::SmallWorldGraph(int n_nodes, int k_neighbors, double p_rewire) : GlobalTopology(8, {}) {
+SmallWorldGraph::SmallWorldGraph(int n_nodes, int k_neighbors, double p_rewire, unsigned int seed) : GlobalTopology(8, {}) {
     // Basic ring lattice
     for (int i = 1; i <= n_nodes; ++i) {
         for (int j = 1; j <= k_neighbors / 2; ++j) {
@@ -104,8 +102,7 @@ SmallWorldGraph::SmallWorldGraph(int n_nodes, int k_neighbors, double p_rewire) 
         }
     }
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
     std::uniform_real_distribution<> dis_p(0, 1);
     std::uniform_int_distribution<> dis_n(1, n_nodes);
 
@@ -118,7 +115,7 @@ SmallWorldGraph::SmallWorldGraph(int n_nodes, int k_neighbors, double p_rewire) 
     }
 }
 
-ScaleFreeGraph::ScaleFreeGraph(int n_nodes, int m_edges) : GlobalTopology(9, {}) {
+ScaleFreeGraph::ScaleFreeGraph(int n_nodes, int m_edges, unsigned int seed) : GlobalTopology(9, {}) {
     if (n_nodes <= m_edges) return;
 
     // Initial complete graph of m_edges + 1 nodes
@@ -128,8 +125,7 @@ ScaleFreeGraph::ScaleFreeGraph(int n_nodes, int m_edges) : GlobalTopology(9, {})
         }
     }
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
 
     for (int new_node = m_edges + 2; new_node <= n_nodes; ++new_node) {
         std::vector<int> degrees(new_node, 0);
@@ -156,9 +152,8 @@ ScaleFreeGraph::ScaleFreeGraph(int n_nodes, int m_edges) : GlobalTopology(9, {})
     }
 }
 
-RandomGraph::RandomGraph(int n_nodes, double p_edge) : GlobalTopology(10, {}) {
-    std::random_device rd;
-    std::mt19937 gen(rd());
+RandomGraph::RandomGraph(int n_nodes, double p_edge, unsigned int seed) : GlobalTopology(10, {}) {
+    std::mt19937 gen(seed == 0 ? std::random_device{}() : seed);
     std::uniform_real_distribution<> dis(0, 1);
 
     for (int i = 1; i <= n_nodes; ++i) {
@@ -170,15 +165,15 @@ RandomGraph::RandomGraph(int n_nodes, double p_edge) : GlobalTopology(10, {}) {
     }
 }
 
-std::shared_ptr<GlobalTopology> GlobalTopology::generate_sample_topology(int v_topology, int n_nodes, int n_edges) {
+std::shared_ptr<GlobalTopology> GlobalTopology::generate_sample_topology(int v_topology, int n_nodes, int n_edges, unsigned int seed) {
     if (v_topology == 1) return std::make_shared<CompleteDigraph>(n_nodes);
-    if (v_topology == 2) return std::make_shared<AleatoryFixedDigraph>(n_nodes, n_edges);
+    if (v_topology == 2) return std::make_shared<AleatoryFixedDigraph>(n_nodes, n_edges, seed);
     if (v_topology == 3) return std::make_shared<CycleDigraph>(n_nodes);
     if (v_topology == 4) return std::make_shared<PathDigraph>(n_nodes);
-    if (v_topology == 7) return std::make_shared<DorogovtsevMendesDigraph>(n_nodes);
-    if (v_topology == 8) return std::make_shared<SmallWorldGraph>(n_nodes);
-    if (v_topology == 9) return std::make_shared<ScaleFreeGraph>(n_nodes);
-    if (v_topology == 10) return std::make_shared<RandomGraph>(n_nodes);
+    if (v_topology == 7) return std::make_shared<DorogovtsevMendesDigraph>(n_nodes, seed);
+    if (v_topology == 8) return std::make_shared<SmallWorldGraph>(n_nodes, 3, 0.5, seed);
+    if (v_topology == 9) return std::make_shared<ScaleFreeGraph>(n_nodes, 2, seed);
+    if (v_topology == 10) return std::make_shared<RandomGraph>(n_nodes, 0.5, seed);
     return nullptr;
 }
 

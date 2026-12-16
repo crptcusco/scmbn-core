@@ -43,6 +43,9 @@ target_link_libraries(experiment_runner cbn_core)
 add_executable(scientific_benchmarking apps/scientific_benchmarking.cpp)
 target_link_libraries(scientific_benchmarking cbn_core)
 
+add_executable(campaign_runner apps/campaign_runner.cpp)
+target_link_libraries(campaign_runner cbn_core)
+
 # 5. Pruebas Unitarias
 add_executable(unit_tests apps/unit_tests.cpp)
 target_link_libraries(unit_tests cbn_core)
